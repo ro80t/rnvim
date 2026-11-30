@@ -2,9 +2,11 @@ package nvimsetup
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,7 +39,7 @@ func TestEnsure_AutoStrategy_FallsBackToPush(t *testing.T) {
 			if strings.Contains(script, "apt-get") {
 				return "", errors.New("no supported package manager")
 			}
-			return "", nil
+			return defaultRun(script)
 		},
 		unameOS:   unameOS[runtime.GOOS],
 		unameArch: unameArch[runtime.GOARCH],
@@ -122,11 +124,11 @@ func TestPush_Success(t *testing.T) {
 	if res.Exec != remoteBase+"/bin/nvim" {
 		t.Errorf("Exec = %q, want %q", res.Exec, remoteBase+"/bin/nvim")
 	}
-	if res.Env["VIMRUNTIME"] != remoteBase+"/share/nvim/runtime" {
-		t.Errorf("VIMRUNTIME = %q", res.Env["VIMRUNTIME"])
+	if want := map[string]string{"NVIM_APPNAME": "rnvim"}; !maps.Equal(res.Env, want) {
+		t.Errorf("Env = %v, want %v (no VIMRUNTIME/XDG_* leaking to child processes)", res.Env, want)
 	}
-	if res.Env["XDG_CONFIG_HOME"] != remoteBase+"/config" {
-		t.Errorf("XDG_CONFIG_HOME = %q", res.Env["XDG_CONFIG_HOME"])
+	if want := []string{"-u", fakeConfigDir + "/init.lua"}; !slices.Equal(res.Args, want) {
+		t.Errorf("Args = %q, want %q", res.Args, want)
 	}
 	if len(copied) != 3 {
 		t.Fatalf("CopyTo called %d times, want 3 (binary, runtime, config): %v", len(copied), copied)
@@ -164,66 +166,103 @@ func TestRemoteBase(t *testing.T) {
 	}
 }
 
-func TestIsolatedEnv_SetsAllXDGDirsUnderBase(t *testing.T) {
-	env, err := IsolatedEnv(&fakeTransport{}, "/b", "")
-	if err != nil {
-		t.Fatalf("IsolatedEnv: %v", err)
-	}
-	want := map[string]string{
-		"XDG_CONFIG_HOME": "/b/config",
-		"XDG_DATA_HOME":   "/b/data",
-		"XDG_STATE_HOME":  "/b/state",
-		"XDG_CACHE_HOME":  "/b/cache",
-	}
-	for k, v := range want {
-		if env[k] != v {
-			t.Errorf("%s = %q, want %q", k, env[k], v)
+func TestCheckVersion(t *testing.T) {
+	for out, ok := range map[string]bool{
+		"NVIM v0.10.0\nBuild type: Release": true,
+		"NVIM v0.9.5":                       true,
+		"NVIM v1.0.0":                       true,
+		"NVIM v0.8.3":                       false,
+		"NVIM v0.7.2":                       false,
+		"sh: nvim: not found":               false,
+	} {
+		if err := checkVersion(out); (err == nil) != ok {
+			t.Errorf("checkVersion(%q) = %v, want ok=%v", out, err, ok)
 		}
 	}
 }
 
-func TestIsolatedEnv_MissingLocalConfigSkipsCopy(t *testing.T) {
-	fake := &fakeTransport{
-		runFunc:  func(s string) (string, error) { t.Errorf("unexpected Run(%q)", s); return "", nil },
-		copyFunc: func(l, r string) error { t.Errorf("unexpected CopyTo(%q, %q)", l, r); return nil },
+func TestConfigure_NoConfigUsesNORC(t *testing.T) {
+	res, err := configure(&fakeTransport{}, "nvim", "")
+	if err != nil {
+		t.Fatalf("configure: %v", err)
 	}
-	if _, err := IsolatedEnv(fake, "/b", filepath.Join(t.TempDir(), "nope")); err != nil {
-		t.Fatalf("IsolatedEnv: %v", err)
+	if got := res.Command("file.txt"); !slices.Equal(got, []string{"nvim", "-u", "NORC", "file.txt"}) {
+		t.Errorf("Command = %q", got)
 	}
 }
 
-func TestIsolatedEnv_ClearsOldConfigBeforeCopy(t *testing.T) {
+func TestConfigure_MissingLocalConfigSkipsCopy(t *testing.T) {
+	fake := &fakeTransport{copyFunc: func(l, r string) error { t.Errorf("unexpected CopyTo(%q, %q)", l, r); return nil }}
+	if _, err := configure(fake, "nvim", filepath.Join(t.TempDir(), "nope")); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+}
+
+func TestConfigure_ClearsOldConfigBeforeCopy(t *testing.T) {
 	var calls []string
 	fake := &fakeTransport{
-		runFunc:  func(s string) (string, error) { calls = append(calls, "run: "+s); return "", nil },
+		runFunc:  func(s string) (string, error) { calls = append(calls, "run: "+s); return defaultRun(s) },
 		copyFunc: func(l, r string) error { calls = append(calls, "copy: "+r); return nil },
 	}
-	if _, err := IsolatedEnv(fake, "/b", t.TempDir()); err != nil {
-		t.Fatalf("IsolatedEnv: %v", err)
+	local := t.TempDir()
+	if err := os.WriteFile(filepath.Join(local, "init.vim"), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	want := []string{"run: rm -rf '/b/config/nvim'", "copy: /b/config/nvim"}
-	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+	res, err := configure(fake, "nvim", local)
+	if err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	want := []string{
+		"run: 'nvim' --version",
+		`run: printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/rnvim"`,
+		"run: rm -rf '" + fakeConfigDir + "'",
+		"copy: " + fakeConfigDir,
+	}
+	if !slices.Equal(calls, want) {
 		t.Errorf("calls = %q, want %q", calls, want)
+	}
+	if want := []string{"-u", fakeConfigDir + "/init.vim"}; !slices.Equal(res.Args, want) {
+		t.Errorf("Args = %q, want %q", res.Args, want)
 	}
 }
 
-func TestIsolatedEnv_CopyErrorPropagates(t *testing.T) {
+func TestConfigure_CopyErrorPropagates(t *testing.T) {
 	copyErr := errors.New("disk full")
 	fake := &fakeTransport{copyFunc: func(string, string) error { return copyErr }}
-	if _, err := IsolatedEnv(fake, "/b", t.TempDir()); !errors.Is(err, copyErr) {
+	if _, err := configure(fake, "nvim", t.TempDir()); !errors.Is(err, copyErr) {
 		t.Fatalf("err = %v, want it to wrap %v", err, copyErr)
 	}
 }
 
-func TestEnsure_InstallStrategy_ReturnsIsolatedEnv(t *testing.T) {
-	res, err := Ensure(&fakeTransport{homeOut: "/home/dev"}, Options{Strategy: "install"})
+func TestEnsure_AutoStrategy_TooOldNvimFallsBackToPush(t *testing.T) {
+	fake := &fakeTransport{
+		runFunc: func(script string) (string, error) {
+			if script == "'nvim' --version" {
+				return "NVIM v0.7.2", nil
+			}
+			return defaultRun(script)
+		},
+		unameOS:   unameOS[runtime.GOOS],
+		unameArch: unameArch[runtime.GOARCH],
+	}
+	if _, err := Ensure(fake, Options{Strategy: "install"}); err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("install err = %v, want a too-old error", err)
+	}
+	res, err := Ensure(fake, Options{Strategy: "auto", LocalNvimBin: writeFakeNvimInstall(t, t.TempDir())})
+	if err != nil {
+		t.Fatalf("auto: %v", err)
+	}
+	if res.Exec != remoteBase+"/bin/nvim" {
+		t.Errorf("Exec = %q, want the pushed binary", res.Exec)
+	}
+}
+
+func TestEnsure_InstallStrategy_UsesAppName(t *testing.T) {
+	res, err := Ensure(&fakeTransport{}, Options{Strategy: "install"})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if res.Exec != "nvim" {
-		t.Errorf("Exec = %q, want nvim", res.Exec)
-	}
-	if res.Env["XDG_DATA_HOME"] != "/home/dev/.rnvim/data" {
-		t.Errorf("XDG_DATA_HOME = %q", res.Env["XDG_DATA_HOME"])
+	if res.Exec != "nvim" || res.Env["NVIM_APPNAME"] != "rnvim" {
+		t.Errorf("Exec = %q, Env = %v", res.Exec, res.Env)
 	}
 }

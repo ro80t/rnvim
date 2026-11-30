@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/ro80t/rnvim/internal/transport"
@@ -22,19 +24,32 @@ type Options struct {
 	LocalNvimBin string // local nvim binary for push strategy; "" = look up PATH
 }
 
+// appName is passed as NVIM_APPNAME, so nvim's config/data/state/cache
+// live in the target's ~/.config/rnvim etc. Unlike overriding XDG_*_HOME,
+// this leaves the environment of git, LSP servers and :terminal shells
+// launched from nvim untouched.
+const appName = "rnvim"
+
 // Result describes how to actually invoke nvim on the target.
 type Result struct {
 	Exec string
+	Args []string
 	Env  map[string]string
+}
+
+// Command returns the argv to run nvim on the target, followed by extra.
+func (r *Result) Command(extra ...string) []string {
+	return append(append([]string{r.Exec}, r.Args...), extra...)
 }
 
 func Ensure(t transport.Transport, opt Options) (*Result, error) {
 	switch opt.Strategy {
 	case "", "auto":
-		if res, err := install(t, opt.LocalConfig); err == nil {
+		res, err := install(t, opt.LocalConfig)
+		if err == nil {
 			return res, nil
 		}
-		fmt.Fprintln(os.Stderr, "rnvim: network install unavailable, falling back to pushing local nvim + config")
+		fmt.Fprintf(os.Stderr, "rnvim: network install unavailable (%v), falling back to pushing local nvim + config\n", err)
 		return push(t, opt)
 	case "install":
 		res, err := install(t, opt.LocalConfig)
@@ -50,7 +65,8 @@ func Ensure(t transport.Transport, opt Options) (*Result, error) {
 }
 
 // installScript detects the target's package manager and installs neovim.
-// It's a no-op if nvim is already present.
+// It's a no-op if nvim is already present; configure then rejects it if
+// it's too old.
 const installScript = `
 set -e
 SUDO=""
@@ -72,9 +88,7 @@ else
 fi
 `
 
-// RemoteBase is where rnvim keeps everything it puts on a target, so the
-// target's own ~/.config/nvim, ~/.local/share/nvim, ~/.vim etc. are never
-// touched.
+// RemoteBase is where push puts the nvim binary and runtime on a target.
 func RemoteBase(t transport.Transport) string {
 	home, err := t.Home()
 	if err != nil || home == "" {
@@ -83,47 +97,73 @@ func RemoteBase(t transport.Transport) string {
 	return home + "/.rnvim"
 }
 
-// IsolatedEnv points nvim's XDG dirs into base and copies localConfig (if
-// it exists) to base/config/nvim.
-func IsolatedEnv(t transport.Transport, base, localConfig string) (map[string]string, error) {
-	env := map[string]string{
-		"XDG_CONFIG_HOME": base + "/config",
-		"XDG_DATA_HOME":   base + "/data",
-		"XDG_STATE_HOME":  base + "/state",
-		"XDG_CACHE_HOME":  base + "/cache",
+// MinVersion is the oldest nvim that understands NVIM_APPNAME.
+var MinVersion = [2]int{0, 9}
+
+var versionPattern = regexp.MustCompile(`NVIM v(\d+)\.(\d+)`)
+
+func checkVersion(versionOutput string) error {
+	m := versionPattern.FindStringSubmatch(versionOutput)
+	if m == nil {
+		return fmt.Errorf("could not parse nvim version from %q", versionOutput)
 	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	if major < MinVersion[0] || major == MinVersion[0] && minor < MinVersion[1] {
+		return fmt.Errorf("nvim v%d.%d on the target is too old (need v%d.%d+)", major, minor, MinVersion[0], MinVersion[1])
+	}
+	return nil
+}
+
+// configure checks nvimExec on the target, copies localConfig (if it
+// exists) to the target's rnvim config dir, and returns how to launch it.
+// "-u" is always passed because it is what skips the target's system-wide
+// sysinit.vim and any $VIMINIT; NORC still loads plugins.
+func configure(t transport.Transport, nvimExec, localConfig string) (*Result, error) {
+	out, err := t.Run("'" + nvimExec + "' --version")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkVersion(out); err != nil {
+		return nil, err
+	}
+	res := &Result{Exec: nvimExec, Args: []string{"-u", "NORC"}, Env: map[string]string{"NVIM_APPNAME": appName}}
 	if localConfig == "" {
-		return env, nil
+		return res, nil
 	}
 	if _, err := os.Stat(localConfig); err != nil {
-		return env, nil // no local config to copy, not an error
+		return res, nil // no local config to copy, not an error
+	}
+	dst, err := t.Run(`printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/` + appName + `"`)
+	if err != nil {
+		return nil, err
 	}
 	// CopyTo nests into an existing dir instead of replacing it, so clear
 	// the previous copy first.
-	dst := base + "/config/nvim"
 	if _, err := t.Run("rm -rf '" + dst + "'"); err != nil {
 		return nil, err
 	}
 	if err := t.CopyTo(localConfig, dst); err != nil {
 		return nil, fmt.Errorf("copy config: %w", err)
 	}
-	return env, nil
+	for _, name := range []string{"init.lua", "init.vim"} {
+		if _, err := os.Stat(filepath.Join(localConfig, name)); err == nil {
+			res.Args = []string{"-u", dst + "/" + name}
+			break
+		}
+	}
+	return res, nil
 }
 
 func install(t transport.Transport, localConfig string) (*Result, error) {
 	if _, err := t.Run(installScript); err != nil {
 		return nil, err
 	}
-	env, err := IsolatedEnv(t, RemoteBase(t), localConfig)
-	if err != nil {
-		return nil, err
-	}
-	return &Result{Exec: "nvim", Env: env}, nil
+	return configure(t, "nvim", localConfig)
 }
 
 // push copies a local nvim binary + its runtime dir + the user's config
-// onto the target and points the caller at them directly, bypassing any
-// remote package manager.
+// onto the target, bypassing any remote package manager.
 func push(t transport.Transport, opt Options) (*Result, error) {
 	nvimBin := opt.LocalNvimBin
 	if nvimBin == "" {
@@ -163,13 +203,10 @@ func push(t transport.Transport, opt Options) (*Result, error) {
 		return nil, fmt.Errorf("copy nvim runtime: %w", err)
 	}
 
-	env, err := IsolatedEnv(t, remoteBase, opt.LocalConfig)
-	if err != nil {
-		return nil, err
-	}
-	env["VIMRUNTIME"] = remoteBase + "/share/nvim/runtime"
-
-	return &Result{Exec: remoteBase + "/bin/nvim", Env: env}, nil
+	// No VIMRUNTIME: nvim finds <prefix>/share/nvim/runtime next to its own
+	// binary, and an exported VIMRUNTIME would leak into a target nvim
+	// launched from :terminal.
+	return configure(t, remoteBase+"/bin/nvim", opt.LocalConfig)
 }
 
 var unameOS = map[string]string{"linux": "Linux", "darwin": "Darwin", "windows": "Windows"}

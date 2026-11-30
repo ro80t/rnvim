@@ -11,16 +11,17 @@ func newSSHCmd() *cobra.Command {
 	var pf provisionFlags
 	var port, identity string
 	cmd := &cobra.Command{
-		Use:   "ssh <[user@]host>",
+		Use:   "ssh <[user@]host> [-- nvim args...]",
 		Short: "Connect nvim over ssh",
-		Args:  cobra.ExactArgs(1),
+		Args:  ownArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t := &transport.SSHTransport{Host: args[0], Port: port, Identity: identity}
+			own, nvimArgs := splitNvimArgs(cmd, args)
+			t := &transport.SSHTransport{Host: own[0], Port: port, Identity: identity}
 			res, err := nvimsetup.Ensure(t, pf.options())
 			if err != nil {
 				return err
 			}
-			return t.RunInteractive(res.Env, res.Exec)
+			return t.RunInteractive(res.Env, res.Command(nvimArgs...)...)
 		},
 	}
 	pf.register(cmd)

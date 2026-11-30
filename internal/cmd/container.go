@@ -29,16 +29,17 @@ func (f *provisionFlags) options() nvimsetup.Options {
 func newContainerCmd(bin string) *cobra.Command {
 	var pf provisionFlags
 	cmd := &cobra.Command{
-		Use:   bin + " <container>",
+		Use:   bin + " <container> [-- nvim args...]",
 		Short: "Connect nvim to a " + bin + " container",
-		Args:  cobra.ExactArgs(1),
+		Args:  ownArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t := transport.NewContainerTransport(bin, args[0])
+			own, nvimArgs := splitNvimArgs(cmd, args)
+			t := transport.NewContainerTransport(bin, own[0])
 			res, err := nvimsetup.Ensure(t, pf.options())
 			if err != nil {
 				return err
 			}
-			return t.RunInteractive(res.Env, res.Exec)
+			return t.RunInteractive(res.Env, res.Command(nvimArgs...)...)
 		},
 	}
 	pf.register(cmd)

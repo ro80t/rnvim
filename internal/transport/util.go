@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
 	"regexp"
@@ -57,4 +58,11 @@ func runCapture(cmd *exec.Cmd) (string, error) {
 		return stdout.String(), err
 	}
 	return stdout.String(), nil
+}
+
+// stdinIsTerminal gates "exec -t": docker/podman refuse -t when stdin isn't
+// a TTY, which is the case when rnvim is scripted (e.g. the e2e tests).
+func stdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }

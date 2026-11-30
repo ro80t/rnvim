@@ -91,15 +91,32 @@ this follows.
   identical regardless of which shell launched rnvim. Falls back to invoking
   `devcontainer` directly if that layout isn't found (e.g. installed some
   other way than npm).
+- **nvim is isolated with `NVIM_APPNAME=rnvim` + `-u <init file|NORC>`, not
+  by overriding `XDG_*_HOME`/`VIMRUNTIME`** (`configure` in
+  `internal/nvimsetup/nvimsetup.go`). Exported env leaks into every process
+  nvim starts (git lost its `~/.config/git/config`, a `:terminal` nvim got
+  the wrong runtime); `NVIM_APPNAME` only affects nvim, and `-u` is what
+  skips the target's `sysinit.vim` and `$VIMINIT`. `NVIM_APPNAME` needs nvim
+  v0.9+, so `configure` rejects older nvim (auto then falls back to push).
+- **devcontainer runs as its `remoteUser` in `remoteWorkspaceFolder`**
+  (`ContainerTransport.User`/`Workdir`), not docker exec's default root at
+  `/`; otherwise files saved from nvim become root-owned in the workspace.
+  `CopyTo` chowns what it copies to that user, since `docker cp` creates
+  root-owned files.
 - **No RPC-based remote UI.** Connecting attaches a PTY straight to a remote
   TUI `nvim` process (`exec -it` for docker/podman, `ssh -t` for ssh). There's
   deliberately no `nvim --server`/`--remote-ui` client — that would require
   writing a full terminal UI client in Go, out of proportion to this project.
-  `RunInteractive` therefore can't be exercised in an automated test (no real
-  TTY in `go test`); it's a thin wrapper over the transport CLI and is
-  reviewed by reading, not covered by an automated check.
+  The TUI itself can't be exercised in `go test` (no real TTY), so `exec -t`
+  is only requested when stdin is a terminal, and the e2e tests (`e2e/`)
+  instead run the built binary with `-- --headless +<lua probe> +qa`.
 
 ## Testing
+
+`e2e/` builds the `rnvim` binary and runs `rnvim connect docker|devcontainer`
+against real containers, checking from inside nvim that the target's own
+nvim/git setup neither leaks in nor gets hidden. It runs as part of
+`go test ./...` (skipped with `-short`).
 
 Prefer a real docker/podman container or a real docker-hosted sshd over
 mocking the `Transport` interface — see `.agents/skills/go-development` and

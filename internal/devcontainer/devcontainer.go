@@ -43,56 +43,60 @@ func devcontainerCommand(args ...string) (*exec.Cmd, error) {
 }
 
 // Connect brings up the devcontainer for workspace (adding feature via
-// --additional-features when non-empty) and attaches nvim provisioned per opt.
-func Connect(workspace, feature string, opt nvimsetup.Options) error {
+// --additional-features when non-empty) and attaches nvim provisioned per
+// opt, as the devcontainer's remoteUser in its workspace folder.
+func Connect(workspace, feature string, opt nvimsetup.Options, nvimArgs ...string) error {
 	wsAbs, err := filepath.Abs(workspace)
 	if err != nil {
 		return err
 	}
 
-	containerID, err := upAndGetContainerID(wsAbs, feature)
+	up, err := upAndGetContainerID(wsAbs, feature)
 	if err != nil {
 		return fmt.Errorf("devcontainer up: %w (is @devcontainers/cli installed? try: npm i -g @devcontainers/cli)", err)
 	}
 
-	ct := transport.NewContainerTransport("docker", containerID)
+	ct := &transport.ContainerTransport{Bin: "docker", Container: up.ContainerID, User: up.RemoteUser, Workdir: up.RemoteWorkspaceFolder}
 	res, err := nvimsetup.Ensure(ct, opt)
 	if err != nil {
 		return err
 	}
-	return ct.RunInteractive(res.Env, res.Exec)
+	return ct.RunInteractive(res.Env, res.Command(nvimArgs...)...)
 }
 
-// upAndGetContainerID runs `devcontainer up` and parses the container id
-// out of its JSON result line.
-func upAndGetContainerID(wsAbs, feature string) (string, error) {
+type upResult struct {
+	ContainerID           string `json:"containerId"`
+	RemoteUser            string `json:"remoteUser"`
+	RemoteWorkspaceFolder string `json:"remoteWorkspaceFolder"`
+}
+
+// upAndGetContainerID runs `devcontainer up` and parses its JSON result line.
+func upAndGetContainerID(wsAbs, feature string) (upResult, error) {
 	args := []string{"up", "--workspace-folder", wsAbs, "--log-format", "json"}
 	if feature != "" {
 		features, err := json.Marshal(map[string]struct{}{feature: {}})
 		if err != nil {
-			return "", err
+			return upResult{}, err
 		}
 		args = append(args, "--additional-features", string(features))
 	}
 	cmd, err := devcontainerCommand(args...)
 	if err != nil {
-		return "", err
+		return upResult{}, err
 	}
 	var out bytes.Buffer
 	cmd.Stdout = io.MultiWriter(os.Stdout, &out)
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 	if err := cmd.Run(); err != nil {
-		return "", err
+		return upResult{}, err
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	for _, line := range slices.Backward(lines) {
-		var result struct {
-			ContainerID string `json:"containerId"`
-		}
+		var result upResult
 		if err := json.Unmarshal([]byte(line), &result); err == nil && result.ContainerID != "" {
-			return result.ContainerID, nil
+			return result, nil
 		}
 	}
-	return "", fmt.Errorf("could not determine container id from devcontainer up output")
+	return upResult{}, fmt.Errorf("could not determine container id from devcontainer up output")
 }

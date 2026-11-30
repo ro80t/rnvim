@@ -24,10 +24,11 @@ func TestUpAndGetContainerID_Docker(t *testing.T) {
 	const original = `{"image": "mcr.microsoft.com/devcontainers/base:debian"}`
 	mustWrite(t, jsonPath, original)
 
-	id, err := upAndGetContainerID(dir, "ghcr.io/devcontainers-extra/features/neovim-apt-get:1")
+	up, err := upAndGetContainerID(dir, "ghcr.io/devcontainers-extra/features/neovim-apt-get:1")
 	if err != nil {
 		t.Fatalf("upAndGetContainerID: %v", err)
 	}
+	id := up.ContainerID
 	if id == "" {
 		t.Fatal("got an empty container id")
 	}
@@ -36,6 +37,9 @@ func TestUpAndGetContainerID_Docker(t *testing.T) {
 	out, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", id).Output()
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
 		t.Fatalf("container %s is not running: out=%q err=%v", id, out, err)
+	}
+	if up.RemoteUser != "vscode" || !strings.HasPrefix(up.RemoteWorkspaceFolder, "/workspaces/") {
+		t.Errorf("remoteUser=%q remoteWorkspaceFolder=%q, want vscode and /workspaces/...", up.RemoteUser, up.RemoteWorkspaceFolder)
 	}
 	if out, err := exec.Command("docker", "exec", id, "sh", "-lc", "command -v nvim").CombinedOutput(); err != nil {
 		t.Errorf("nvim not installed by --additional-features: %v\n%s", err, out)

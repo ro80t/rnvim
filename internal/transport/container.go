@@ -12,14 +12,30 @@ import (
 type ContainerTransport struct {
 	Bin       string // "docker" or "podman"
 	Container string
+	User      string // exec user; "" = the image's default
+	Workdir   string // interactive session's cwd; "" = the image's default
 }
 
 func NewContainerTransport(bin, container string) *ContainerTransport {
 	return &ContainerTransport{Bin: bin, Container: container}
 }
 
+func (c *ContainerTransport) execArgs(flags ...string) []string {
+	args := []string{"exec"}
+	if c.User != "" {
+		args = append(args, "-u", c.User)
+	}
+	return append(args, flags...)
+}
+
 func (c *ContainerTransport) RunInteractive(env map[string]string, args ...string) error {
-	cmdArgs := []string{"exec", "-it"}
+	cmdArgs := c.execArgs("-i")
+	if stdinIsTerminal() {
+		cmdArgs = append(cmdArgs, "-t")
+	}
+	if c.Workdir != "" {
+		cmdArgs = append(cmdArgs, "-w", c.Workdir)
+	}
 	for k, v := range env {
 		cmdArgs = append(cmdArgs, "-e", fmt.Sprintf("%s=%s", k, v))
 	}
@@ -31,7 +47,7 @@ func (c *ContainerTransport) RunInteractive(env map[string]string, args ...strin
 }
 
 func (c *ContainerTransport) Run(script string) (string, error) {
-	return runCapture(exec.Command(c.Bin, "exec", c.Container, "sh", "-c", script))
+	return runCapture(exec.Command(c.Bin, append(c.execArgs(), c.Container, "sh", "-c", script)...))
 }
 
 func (c *ContainerTransport) CopyTo(localPath, remotePath string) error {
@@ -40,7 +56,17 @@ func (c *ContainerTransport) CopyTo(localPath, remotePath string) error {
 	}
 	cmd := exec.Command(c.Bin, "cp", localPath, c.Container+":"+remotePath)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	if c.User == "" {
+		return nil
+	}
+	// cp creates root-owned files, which a non-root exec user then can't
+	// chmod or write into (e.g. lazy-lock.json in the copied config).
+	chown := fmt.Sprintf(`chown -R "$(id -u %[1]s):$(id -g %[1]s)" %[2]s`, shQuote(c.User), shQuote(remotePath))
+	_, err := runCapture(exec.Command(c.Bin, "exec", "-u", "root", c.Container, "sh", "-c", chown))
+	return err
 }
 
 func (c *ContainerTransport) MkdirAll(remotePath string) error {

@@ -1,8 +1,12 @@
 package nvimsetup
 
+import "strings"
+
 // fakeTransport is an in-memory transport.Transport for testing Ensure's
 // strategy logic without touching docker/ssh. Each field is a canned
-// response; a nil func means "not expected to be called in this test".
+// response. With a nil runFunc, Run answers "nvim --version" with a
+// supported version, the config-dir lookup with fakeConfigDir, and
+// anything else with "".
 type fakeTransport struct {
 	homeOut string
 	homeErr error
@@ -19,11 +23,23 @@ func (f *fakeTransport) RunInteractive(env map[string]string, args ...string) er
 	panic("fakeTransport: RunInteractive not expected in these tests")
 }
 
+const fakeConfigDir = "/cfg/rnvim"
+
 func (f *fakeTransport) Run(script string) (string, error) {
-	if f.runFunc == nil {
-		return "", nil
+	if f.runFunc != nil {
+		return f.runFunc(script)
 	}
-	return f.runFunc(script)
+	return defaultRun(script)
+}
+
+func defaultRun(script string) (string, error) {
+	switch {
+	case strings.HasSuffix(script, " --version"):
+		return "NVIM v0.10.0\n", nil
+	case strings.HasPrefix(script, "printf"):
+		return fakeConfigDir, nil
+	}
+	return "", nil
 }
 
 func (f *fakeTransport) CopyTo(localPath, remotePath string) error {
