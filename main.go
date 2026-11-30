@@ -9,7 +9,7 @@ import (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "dev"
+var version = "0.1.0"
 
 func main() {
 	if err := cmd.NewRoot(version).Execute(); err != nil {
