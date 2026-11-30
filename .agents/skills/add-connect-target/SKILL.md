@@ -34,8 +34,9 @@ covered in `AGENTS.md`'s "Design invariants worth knowing":
 If the target provisions nvim like docker/podman/ssh do (network install,
 fall back to push), no new code is needed here — `nvimsetup.Ensure` already
 works against any `transport.Transport`. If it needs a genuinely different
-provisioning flow (like `devcontainer`'s feature-injection), follow
-`internal/devcontainer/devcontainer.go` as the reference.
+provisioning flow, add it in its own package, following how
+`internal/devcontainer/devcontainer.go` brings the target up before handing
+it to `nvimsetup.Ensure`.
 
 ## 3. Add the subcommand in `internal/cmd`
 

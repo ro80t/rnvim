@@ -63,8 +63,8 @@ these tests are built on.
   their CLI) and `SSHTransport` (shells out to the system `ssh`/`scp`).
 - `internal/nvimsetup` — ensures nvim is available on the target, implementing the
   install-then-push-fallback strategy (`--strategy auto|install|push`).
-- `internal/devcontainer` — injects a neovim feature into `devcontainer.json`, drives
-  `devcontainer up`, and attaches via `internal/transport`.
+- `internal/devcontainer` — drives `devcontainer up` (without modifying `devcontainer.json`),
+  provisions nvim via `internal/nvimsetup`, and attaches via `internal/transport`.
 - `internal/dockertest` — test-only helpers for spinning up real docker/podman containers.
 
 ## Reporting issues

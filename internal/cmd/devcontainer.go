@@ -7,20 +7,21 @@ import (
 )
 
 func newDevcontainerCmd() *cobra.Command {
-	var feature, config string
+	var feature string
+	var pf provisionFlags
 	cmd := &cobra.Command{
 		Use:   "devcontainer [workspace]",
-		Short: "Bring up a devcontainer (with a neovim feature) and connect nvim",
+		Short: "Bring up a devcontainer and connect nvim",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			workspace := "."
 			if len(args) > 0 {
 				workspace = args[0]
 			}
-			return devcontainer.Connect(workspace, feature, config)
+			return devcontainer.Connect(workspace, feature, pf.options())
 		},
 	}
-	cmd.Flags().StringVar(&feature, "feature", devcontainer.DefaultNeovimFeature, "devcontainer feature ref that installs neovim")
-	cmd.Flags().StringVar(&config, "config", defaultLocalConfigDir(), "local nvim config directory to copy into the container")
+	cmd.Flags().StringVar(&feature, "feature", "", "extra devcontainer feature ref to add via --additional-features (devcontainer.json is not modified)")
+	pf.register(cmd)
 	return cmd
 }

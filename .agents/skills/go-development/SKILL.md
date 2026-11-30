@@ -58,10 +58,8 @@ comments everywhere.
 - Never build a remote shell command by concatenating untrusted strings
   without quoting; use `shQuote` (`internal/transport/util.go`) for anything
   embedded in a script passed to `Run`/`RunInteractive`.
-- `internal/devcontainer`'s `stripJSONC` is a deliberately narrow comment
-  stripper (no trailing-comma tolerance) — don't extend it into a general
-  JSON5/JSONC parser; if a devcontainer.json needs more, pull in a real JSONC
-  library instead of growing this by hand.
+- Never rewrite the user's `devcontainer.json`; pass anything extra to
+  `devcontainer up` via flags such as `--additional-features`.
 
 ## Style
 

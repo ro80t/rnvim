@@ -19,9 +19,8 @@ in `internal/cmd`, one file per concern:
   by docker/podman/ssh.
 - `ssh.go` — `newSSHCmd()`; reuses `provisionFlags` and adds `-p/--port`,
   `-i/--identity`.
-- `devcontainer.go` — `newDevcontainerCmd()`; its own `--feature`/`--config`
-  flags (no `provisionFlags`, since devcontainer provisioning goes through the
-  `devcontainer` CLI instead of `internal/nvimsetup`).
+- `devcontainer.go` — `newDevcontainerCmd()`; reuses `provisionFlags` and adds
+  `--feature` (passed to `devcontainer up --additional-features`).
 - `config.go` — `defaultLocalConfigDir()`, the shared default for `--config`
   across all four subcommands.
 

@@ -1,6 +1,7 @@
 package devcontainer
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,9 +20,11 @@ func TestUpAndGetContainerID_Docker(t *testing.T) {
 
 	dir := t.TempDir()
 	mustMkdir(t, filepath.Join(dir, ".devcontainer"))
-	mustWrite(t, filepath.Join(dir, ".devcontainer", "devcontainer.json"), `{"image": "alpine:3.20"}`)
+	jsonPath := filepath.Join(dir, ".devcontainer", "devcontainer.json")
+	const original = `{"image": "mcr.microsoft.com/devcontainers/base:debian"}`
+	mustWrite(t, jsonPath, original)
 
-	id, err := upAndGetContainerID(dir)
+	id, err := upAndGetContainerID(dir, "ghcr.io/devcontainers-extra/features/neovim-apt-get:1")
 	if err != nil {
 		t.Fatalf("upAndGetContainerID: %v", err)
 	}
@@ -33,5 +36,11 @@ func TestUpAndGetContainerID_Docker(t *testing.T) {
 	out, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", id).Output()
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
 		t.Fatalf("container %s is not running: out=%q err=%v", id, out, err)
+	}
+	if out, err := exec.Command("docker", "exec", id, "sh", "-lc", "command -v nvim").CombinedOutput(); err != nil {
+		t.Errorf("nvim not installed by --additional-features: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(jsonPath); string(got) != original {
+		t.Errorf("devcontainer.json was modified:\n%s", got)
 	}
 }

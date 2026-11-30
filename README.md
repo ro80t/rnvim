@@ -11,19 +11,19 @@ go install github.com/ro80t/rnvim@latest
 ## Usage
 
 ```
-rnvim connect devcontainer [workspace]   [--feature <ref>] [--config <dir>]
+rnvim connect devcontainer [workspace]   [--feature <ref>] [--strategy auto|install|push] [--config <dir>] [--nvim-bin <path>]
 rnvim connect docker <container>         [--strategy auto|install|push] [--config <dir>] [--nvim-bin <path>]
 rnvim connect podman <container>         [--strategy auto|install|push] [--config <dir>] [--nvim-bin <path>]
 rnvim connect ssh <[user@]host>          [--strategy auto|install|push] [--config <dir>] [--nvim-bin <path>] [-p port] [-i identity]
 ```
 
 - `--config` defaults to the local `$XDG_CONFIG_HOME/nvim` (`%LOCALAPPDATA%\nvim` on Windows).
-- `devcontainer` adds a neovim feature (default `ghcr.io/devcontainers-extra/features/neovim:1`)
-  to `.devcontainer/devcontainer.json`'s `features` if it's not already there, then runs
-  `devcontainer up`. The file is only rewritten when the feature is missing (comments/formatting
-  are lost on rewrite). Requires the `devcontainer` CLI (`npm i -g @devcontainers/cli`).
+- `devcontainer` runs `devcontainer up` without touching `devcontainer.json`, then provisions
+  nvim in the container the same way as `docker` (`--strategy`). `--feature <ref>` optionally
+  adds a feature via `--additional-features` (e.g. `ghcr.io/devcontainers-extra/features/neovim-apt-get:1`).
+  Requires the `devcontainer` CLI (`npm i -g @devcontainers/cli`).
 
-## nvim provisioning strategy for docker/podman/ssh (`--strategy`)
+## nvim provisioning strategy (`--strategy`)
 
 - `auto` (default): try installing `nvim` over the network first, using the target's package
   manager (apt/dnf/apk/pacman/brew). If that fails, automatically fall back to pushing the local

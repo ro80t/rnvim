@@ -37,9 +37,10 @@ sequence and what each step catches.
   network install via the target's package manager first, falls back to
   pushing a local nvim binary + runtime + config
   (`--strategy auto|install|push`).
-- `internal/devcontainer` — injects a neovim feature into `devcontainer.json`,
-  drives `devcontainer up` (the `@devcontainers/cli` binary), and attaches via
-  `internal/transport`.
+- `internal/devcontainer` — drives `devcontainer up` (the `@devcontainers/cli`
+  binary) without modifying `devcontainer.json` (extra features go via
+  `--additional-features`), then provisions nvim via `internal/nvimsetup` and
+  attaches via `internal/transport`.
 - `internal/dockertest` — test-only helpers for spinning up real
   docker/podman containers and a real sshd in tests, instead of mocking the
   transport layer.

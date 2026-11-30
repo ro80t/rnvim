@@ -1,7 +1,7 @@
 // Package devcontainer drives the official `devcontainer` CLI
-// (@devcontainers/cli) to bring up a dev container with a neovim
-// "additional feature" declared in devcontainer.json, then attaches nvim
-// via the same container transport used for plain docker targets.
+// (@devcontainers/cli) to bring up a dev container without modifying its
+// devcontainer.json, then provisions and attaches nvim exactly like a plain
+// docker target.
 package devcontainer
 
 import (
@@ -18,8 +18,6 @@ import (
 	"github.com/ro80t/rnvim/internal/nvimsetup"
 	"github.com/ro80t/rnvim/internal/transport"
 )
-
-const DefaultNeovimFeature = "ghcr.io/devcontainers-extra/features/neovim:1"
 
 // devcontainerCommand resolves `devcontainer` and, if it's an npm-generated
 // shim (.cmd/.ps1/sh, all forwarding to the same node_modules layout),
@@ -44,36 +42,39 @@ func devcontainerCommand(args ...string) (*exec.Cmd, error) {
 	return exec.Command(binPath, args...), nil
 }
 
-func Connect(workspace, feature, localConfig string) error {
+// Connect brings up the devcontainer for workspace (adding feature via
+// --additional-features when non-empty) and attaches nvim provisioned per opt.
+func Connect(workspace, feature string, opt nvimsetup.Options) error {
 	wsAbs, err := filepath.Abs(workspace)
 	if err != nil {
 		return err
 	}
 
-	if err := ensureFeature(wsAbs, feature); err != nil {
-		return fmt.Errorf("update devcontainer.json: %w", err)
-	}
-
-	containerID, err := upAndGetContainerID(wsAbs)
+	containerID, err := upAndGetContainerID(wsAbs, feature)
 	if err != nil {
 		return fmt.Errorf("devcontainer up: %w (is @devcontainers/cli installed? try: npm i -g @devcontainers/cli)", err)
 	}
 
 	ct := transport.NewContainerTransport("docker", containerID)
-
-	base := nvimsetup.RemoteBase(ct)
-	env, err := nvimsetup.IsolatedEnv(ct, base, localConfig)
+	res, err := nvimsetup.Ensure(ct, opt)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "rnvim: warning: failed to copy local config into devcontainer:", err)
-		env, _ = nvimsetup.IsolatedEnv(ct, base, "")
+		return err
 	}
-	return ct.RunInteractive(env, "nvim")
+	return ct.RunInteractive(res.Env, res.Exec)
 }
 
 // upAndGetContainerID runs `devcontainer up` and parses the container id
 // out of its JSON result line.
-func upAndGetContainerID(wsAbs string) (string, error) {
-	cmd, err := devcontainerCommand("up", "--workspace-folder", wsAbs, "--log-format", "json")
+func upAndGetContainerID(wsAbs, feature string) (string, error) {
+	args := []string{"up", "--workspace-folder", wsAbs, "--log-format", "json"}
+	if feature != "" {
+		features, err := json.Marshal(map[string]struct{}{feature: {}})
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--additional-features", string(features))
+	}
+	cmd, err := devcontainerCommand(args...)
 	if err != nil {
 		return "", err
 	}
@@ -94,93 +95,4 @@ func upAndGetContainerID(wsAbs string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("could not determine container id from devcontainer up output")
-}
-
-// ensureFeature adds feature to devcontainer.json's "features" map if it's
-// not already there. It rewrites the file (losing comments/formatting) only
-// when a change is actually needed.
-func ensureFeature(wsAbs, feature string) error {
-	path := filepath.Join(wsAbs, ".devcontainer", "devcontainer.json")
-	if _, err := os.Stat(path); err != nil {
-		alt := filepath.Join(wsAbs, ".devcontainer.json")
-		if _, err2 := os.Stat(alt); err2 != nil {
-			return fmt.Errorf("no devcontainer.json found under %s", wsAbs)
-		}
-		path = alt
-	}
-
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(stripJSONC(raw), &doc); err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-
-	features := map[string]json.RawMessage{}
-	if fr, ok := doc["features"]; ok {
-		_ = json.Unmarshal(fr, &features)
-	}
-	if _, exists := features[feature]; exists {
-		return nil
-	}
-	features[feature] = json.RawMessage("{}")
-	fb, err := json.Marshal(features)
-	if err != nil {
-		return err
-	}
-	doc["features"] = fb
-
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, out, 0644)
-}
-
-// stripJSONC removes // and /* */ comments from JSONC so it can be parsed
-// by encoding/json. It does not tolerate trailing commas.
-func stripJSONC(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	inStr := false
-	escaped := false
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if inStr {
-			out = append(out, c)
-			switch {
-			case escaped:
-				escaped = false
-			case c == '\\':
-				escaped = true
-			case c == '"':
-				inStr = false
-			}
-			continue
-		}
-		if c == '"' {
-			inStr = true
-			out = append(out, c)
-			continue
-		}
-		if c == '/' && i+1 < len(b) && b[i+1] == '/' {
-			for i < len(b) && b[i] != '\n' {
-				i++
-			}
-			out = append(out, '\n')
-			continue
-		}
-		if c == '/' && i+1 < len(b) && b[i+1] == '*' {
-			i += 2
-			for i+1 < len(b) && !(b[i] == '*' && b[i+1] == '/') {
-				i++
-			}
-			i++
-			continue
-		}
-		out = append(out, c)
-	}
-	return out
 }
