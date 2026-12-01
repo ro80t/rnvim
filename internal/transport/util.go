@@ -2,10 +2,14 @@ package transport
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -58,6 +62,46 @@ func runCapture(cmd *exec.Cmd) (string, error) {
 		return stdout.String(), err
 	}
 	return stdout.String(), nil
+}
+
+// copyDereferenced copies src to dst, replacing symlinks with what they
+// point to and skipping dangling ones.
+// ponytail: no symlink-loop detection; a dir link to its own ancestor recurses forever.
+func copyDereferenced(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		in, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fi.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	}
+	if err := os.Mkdir(dst, fi.Mode().Perm()|0o700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		err := copyDereferenced(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()))
+		if err != nil && !(e.Type()&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist)) {
+			return err
+		}
+	}
+	return nil
 }
 
 // stdinIsTerminal gates "exec -t": docker/podman refuse -t when stdin isn't

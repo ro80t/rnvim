@@ -85,4 +85,34 @@ func testTransportSuite(t *testing.T, tr Transport) {
 			t.Fatalf("nested file content = %q, err=%v", out, err)
 		}
 	})
+
+	t.Run("CopyTo follows symlinks", func(t *testing.T) {
+		tmp := t.TempDir()
+		realDir, outside := filepath.Join(tmp, "real"), filepath.Join(tmp, "outside.txt")
+		if err := os.Mkdir(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outside, []byte("linked-content"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(tmp, "link")
+		for _, l := range [][2]string{{outside, filepath.Join(realDir, "linked.txt")}, {realDir, link}} {
+			if err := os.Symlink(l[0], l[1]); err != nil {
+				t.Skipf("symlink unsupported here: %v", err)
+			}
+		}
+		if _, ok := tr.(*ContainerTransport); ok {
+			// scp -r errors on dangling links; only the container path skips them.
+			if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(realDir, "dangling")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tr.CopyTo(link, "/tmp/rnvim-test/linkeddir"); err != nil {
+			t.Fatalf("CopyTo: %v", err)
+		}
+		out, err := tr.Run("test ! -L /tmp/rnvim-test/linkeddir/linked.txt && cat /tmp/rnvim-test/linkeddir/linked.txt")
+		if err != nil || !strings.Contains(out, "linked-content") {
+			t.Fatalf("linked file content = %q, err=%v", out, err)
+		}
+	})
 }
