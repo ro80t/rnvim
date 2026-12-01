@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -54,7 +55,18 @@ func (c *ContainerTransport) CopyTo(localPath, remotePath string) error {
 	if err := c.MkdirAll(parentDir(remotePath)); err != nil {
 		return fmt.Errorf("mkdir -p %s: %w", parentDir(remotePath), err)
 	}
-	cmd := exec.Command(c.Bin, "cp", localPath, c.Container+":"+remotePath)
+	// docker cp copies symlinks as links, which dangle on the target (e.g. a
+	// dotfiles-managed nvim config); scp -r follows them, so match that.
+	staged, err := os.MkdirTemp("", "rnvim-cp-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged)
+	src := filepath.Join(staged, filepath.Base(localPath))
+	if err := copyDereferenced(localPath, src); err != nil {
+		return err
+	}
+	cmd := exec.Command(c.Bin, "cp", src, c.Container+":"+remotePath)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return err
@@ -65,7 +77,7 @@ func (c *ContainerTransport) CopyTo(localPath, remotePath string) error {
 	// cp creates root-owned files, which a non-root exec user then can't
 	// chmod or write into (e.g. lazy-lock.json in the copied config).
 	chown := fmt.Sprintf(`chown -R "$(id -u %[1]s):$(id -g %[1]s)" %[2]s`, shQuote(c.User), shQuote(remotePath))
-	_, err := runCapture(exec.Command(c.Bin, "exec", "-u", "root", c.Container, "sh", "-c", chown))
+	_, err = runCapture(exec.Command(c.Bin, "exec", "-u", "root", c.Container, "sh", "-c", chown))
 	return err
 }
 
